@@ -72,7 +72,6 @@ export default {
       await call("setMyCommands", { commands: [
         { command: "start", description: "Open BNBLION" },
         { command: "saldo", description: "Balance + referral link" },
-        { command: "claim", description: "Verify your first mint tx" },
         { command: "wd", description: "Withdraw balance" },
       ]});
       await call("setMyDescription", { description:
@@ -110,7 +109,7 @@ export default {
         }
         await tg(env, "sendMessage", {
           chat_id: msg.chat.id,
-          text: "🦁 BNBLION\n\nFirst share FREE for Binance Agent ID holders.\nInvite friends, earn Rp1.000 per referral.\n\nCommands:\n/saldo — balance + referral link\n/claim <txhash> — verify your first mint\n/wd DANA 08xxxxxxxxxx 10000 — withdraw (min Rp10.000)\n\nTap below to open the mini app 👇",
+          text: "🦁 BNBLION\n\nFirst share FREE for Binance Agent ID holders.\nInvite friends, earn Rp1.000 per referral.\n\nCommands:\n/saldo — balance + referral link\n/wd DANA 08xxxxxxxxxx 10000 — withdraw (min Rp10.000)\n\nTap below to open the mini app 👇",
           reply_markup: { inline_keyboard: [[{ text: "🦁 Mint BNBLION", web_app: { url: env.MINI_APP_URL } }]] },
         });
       } else if (msg?.text?.startsWith("/saldo") || msg?.text?.startsWith("/referral")) {
