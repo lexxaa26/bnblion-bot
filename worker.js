@@ -60,6 +60,36 @@ export default {
     const url = new URL(req.url);
     if (req.method === "OPTIONS") return new Response(null, { headers: cors });
 
+
+    // One-time setup: registers webhook + commands + description using the secret token.
+    if (url.pathname === "/setup") {
+      const base = `https://api.telegram.org/bot${env.BOT_TOKEN}`;
+      const call = async (m, body) => (await fetch(`${base}/${m}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body) })).json();
+      const me = await call("getMe", {});
+      const hook = await call("setWebhook", { url: `${url.origin}/webhook` });
+      await call("setMyCommands", { commands: [
+        { command: "start", description: "Open BNBLION" },
+        { command: "saldo", description: "Balance + referral link" },
+        { command: "claim", description: "Verify your first mint tx" },
+        { command: "wd", description: "Withdraw balance" },
+      ]});
+      await call("setMyDescription", { description:
+        "🦁 BNBLION — mint with your Binance Agent ID\n\n" +
+        "First share FREE (gas only): 1,000,000 BNBLION\n" +
+        "Paid shares: 0.002 BNB each = 5,000,000 BNBLION\n" +
+        "Max 10 shares per Agent ID\n\n" +
+        "🎁 Referral: invite a friend with your link, when they do their first mint " +
+        "you earn Rp1.000 in your bot balance. Withdraw min Rp10.000 to DANA/OVO/GoPay.\n\n" +
+        "Transfers unlock at 1,000 paid shares, then the owner adds the PancakeSwap pool " +
+        "with the 2 BNB collected.\n\nTap Mint BNBLION below to start 👇" });
+      await call("setMyShortDescription", { short_description:
+        "🦁 BNBLION mint bot. First share free for Binance Agent ID holders. " +
+        "Referral earns Rp1.000. Tap Mint BNBLION to start." });
+      return json({ ok: true, bot: me.result?.username, webhook: hook.description || hook.ok });
+    }
+
     // Telegram webhook: /start ref_<telegramId>
     if (url.pathname === "/webhook" && req.method === "POST") {
       const update = await req.json().catch(() => ({}));
@@ -73,9 +103,69 @@ export default {
         }
         await tg(env, "sendMessage", {
           chat_id: msg.chat.id,
-          text: "🦁 BNBLION\n\nFirst share FREE for Binance Agent ID holders.\nInvite friends, earn Rp1.000 per referral.\n\nTap below to open the mini app 👇",
+          text: "🦁 BNBLION\n\nFirst share FREE for Binance Agent ID holders.\nInvite friends, earn Rp1.000 per referral.\n\nCommands:\n/saldo — balance + referral link\n/claim <txhash> — verify your first mint\n/wd DANA 08xxxxxxxxxx 10000 — withdraw (min Rp10.000)\n\nTap below to open the mini app 👇",
           reply_markup: { inline_keyboard: [[{ text: "🦁 Mint BNBLION", web_app: { url: env.MINI_APP_URL } }]] },
         });
+      } else if (msg?.text?.startsWith("/saldo") || msg?.text?.startsWith("/referral")) {
+        const user = await getUser(env, msg.from.id);
+        await tg(env, "sendMessage", { chat_id: msg.chat.id,
+          text: `💰 Balance: Rp${user.balance.toLocaleString("id-ID")}\n👥 Referrals: ${user.refCount}\n\nYour referral link:\nhttps://t.me/bnblion_mint_bot?start=ref_${msg.from.id}\n\nEach friend who mints first time = Rp1.000 for you.` });
+      } else if (msg?.text?.startsWith("/claim") || /^0x[0-9a-fA-F]{64}$/.test(msg?.text?.trim() || "")) {
+        const user = await getUser(env, msg.from.id);
+        const txHash = msg.text.trim().split(/\s+/).pop().toLowerCase();
+        let reply;
+        if (user.claimed) reply = "✅ Your first mint is already verified.";
+        else if (!user.referrer) reply = "❌ No referrer on your account. Open the bot from a referral link first.";
+        else if (!/^0x[0-9a-f]{64}$/.test(txHash)) reply = "Send it like this:\n/claim 0x<your first mint tx hash>";
+        else if (await env.DB.get(`tx:${txHash}`)) reply = "❌ That tx was already used.";
+        else {
+          const [tx, receipt] = await Promise.all([
+            rpc("eth_getTransactionByHash", [txHash]),
+            rpc("eth_getTransactionReceipt", [txHash])]);
+          if (!tx || !receipt || receipt.status !== "0x1") reply = "❌ Tx not successful on BSC yet. Try again in a minute.";
+          else if ((tx.to || "").toLowerCase() !== MINT_CONTRACT) reply = "❌ That is not a BNBLION mint tx.";
+          else {
+            await env.DB.put(`tx:${txHash}`, String(msg.from.id));
+            user.claimed = true;
+            await saveUser(env, user);
+            const referrer = await getUser(env, user.referrer);
+            referrer.balance += REF_REWARD;
+            referrer.refCount += 1;
+            await saveUser(env, referrer);
+            reply = "✅ First mint verified! Your referrer earned Rp1.000.";
+            await tg(env, "sendMessage", { chat_id: Number(user.referrer),
+              text: `🎁 Referral reward +Rp1.000!\nBalance: Rp${referrer.balance.toLocaleString("id-ID")}` }).catch(() => {});
+          }
+        }
+        await tg(env, "sendMessage", { chat_id: msg.chat.id, text: reply });
+      } else if (msg?.text?.startsWith("/wd")) {
+        const user = await getUser(env, msg.from.id);
+        const parts = msg.text.trim().split(/\s+/);
+        let reply;
+        if (parts.length !== 4) {
+          reply = "Format:\n/wd DANA 08xxxxxxxxxx 10000\nMin withdraw Rp10.000. Methods: DANA, OVO, GoPay.";
+        } else {
+          const method = parts[1].toUpperCase();
+          const number = parts[2].replace(/[^0-9+]/g, "");
+          const amount = /^\d+$/.test(parts[3]) ? Number(parts[3]) : 0;
+          if (!["DANA", "OVO", "GOPAY"].includes(method) || number.length < 9)
+            reply = "❌ Method must be DANA, OVO or GoPay, with a valid number.";
+          else if (amount < MIN_WD)
+            reply = `❌ Min withdraw is Rp10.000. Your balance: Rp${user.balance.toLocaleString("id-ID")}`;
+          else if (amount > user.balance)
+            reply = `❌ Balance not enough. Your balance: Rp${user.balance.toLocaleString("id-ID")}`;
+          else {
+            user.balance -= amount;
+            const entry = { id: Date.now(), amount, method, number, status: "pending", ts: new Date().toISOString() };
+            user.wd.push(entry);
+            await saveUser(env, user);
+            const list = JSON.parse((await env.DB.get("wd:pending")) || "[]");
+            list.push({ userId: msg.from.id, ...entry });
+            await env.DB.put("wd:pending", JSON.stringify(list));
+            reply = `✅ Withdraw Rp${amount.toLocaleString("id-ID")} to ${method} ${number} requested.\nAdmin pays manually, please wait.`;
+          }
+        }
+        await tg(env, "sendMessage", { chat_id: msg.chat.id, text: reply });
       }
       return json({ ok: true });
     }
