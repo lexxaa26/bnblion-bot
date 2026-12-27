@@ -166,6 +166,29 @@ export default {
           }
         }
         await tg(env, "sendMessage", { chat_id: msg.chat.id, text: reply });
+      } else if (msg?.text?.startsWith("/cekwd") && String(msg.from.id) === "8999199877") {
+        const list = JSON.parse((await env.DB.get("wd:pending")) || "[]");
+        const pending = list.filter((w) => w.status === "pending");
+        await tg(env, "sendMessage", { chat_id: msg.chat.id,
+          text: pending.length
+            ? "💸 WD pending:\n\n" + pending.map((w) =>
+                `#${w.id}\nUser: ${w.userId}\nRp${w.amount.toLocaleString("id-ID")} → ${w.method} ${w.number}\n${w.ts}`).join("\n\n") +
+              "\n\nSudah dibayar? Ketik:\n/bayar <nomor id>"
+            : "✅ Nggak ada WD pending." });
+      } else if (msg?.text?.startsWith("/bayar") && String(msg.from.id) === "8999199877") {
+        const id = Number(msg.text.trim().split(/\s+/)[1]);
+        const list = JSON.parse((await env.DB.get("wd:pending")) || "[]");
+        const entry = list.find((w) => w.id === id && w.status === "pending");
+        if (!entry) {
+          await tg(env, "sendMessage", { chat_id: msg.chat.id, text: "❌ ID WD nggak ketemu / sudah dibayar." });
+        } else {
+          entry.status = "paid";
+          await env.DB.put("wd:pending", JSON.stringify(list));
+          await tg(env, "sendMessage", { chat_id: msg.chat.id,
+            text: `✅ WD #${id} ditandai sudah dibayar: Rp${entry.amount.toLocaleString("id-ID")} ke ${entry.method} ${entry.number}` });
+          await tg(env, "sendMessage", { chat_id: Number(entry.userId),
+            text: `✅ Withdraw Rp${entry.amount.toLocaleString("id-ID")} ke ${entry.method} ${entry.number} sudah dibayar admin. Terima kasih!` }).catch(() => {});
+        }
       }
       return json({ ok: true });
     }
