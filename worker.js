@@ -1,6 +1,6 @@
 // BNBLION Telegram bot backend — Cloudflare Worker + KV (binding: DB)
 // Secrets: BOT_TOKEN, ADMIN_KEY. Vars: MINI_APP_URL
-// Referral reward: Rp1.000 credited to referrer after invitee's first mint tx is verified on BSC.
+// Referral reward: Rp1.000 credited to referrer when a new user opens the bot via their ref link.
 
 const MINT_CONTRACT = "0xcdc1fd6fab5625a84719f616e479904addc1cf0d";
 const BSC_RPC = "https://bsc-dataseed.binance.org";
@@ -97,9 +97,16 @@ export default {
       if (msg?.text?.startsWith("/start")) {
         const ref = msg.text.split(" ")[1]?.replace("ref_", "");
         const user = await getUser(env, msg.from.id);
-        if (ref && String(ref) !== String(msg.from.id) && !user.referrer && !user.claimed) {
+        if (ref && String(ref) !== String(msg.from.id) && !user.referrer && !user.refRewarded) {
           user.referrer = ref;
+          user.refRewarded = true;
           await saveUser(env, user);
+          const referrer = await getUser(env, ref);
+          referrer.balance += REF_REWARD;
+          referrer.refCount += 1;
+          await saveUser(env, referrer);
+          await tg(env, "sendMessage", { chat_id: Number(ref),
+            text: `🎁 Referral reward +Rp1.000!\nBalance: Rp${referrer.balance.toLocaleString("id-ID")}` }).catch(() => {});
         }
         await tg(env, "sendMessage", {
           chat_id: msg.chat.id,
@@ -109,7 +116,7 @@ export default {
       } else if (msg?.text?.startsWith("/saldo") || msg?.text?.startsWith("/referral")) {
         const user = await getUser(env, msg.from.id);
         await tg(env, "sendMessage", { chat_id: msg.chat.id,
-          text: `💰 Balance: Rp${user.balance.toLocaleString("id-ID")}\n👥 Referrals: ${user.refCount}\n\nYour referral link:\nhttps://t.me/bnblion_mint_bot?start=ref_${msg.from.id}\n\nEach friend who mints first time = Rp1.000 for you.` });
+          text: `💰 Balance: Rp${user.balance.toLocaleString("id-ID")}\n👥 Referrals: ${user.refCount}\n\nYour referral link:\nhttps://t.me/bnblion_mint_bot?start=ref_${msg.from.id}\n\nEach friend who opens the bot from your link = Rp1.000 for you.` });
       } else if (msg?.text?.startsWith("/claim") || /^0x[0-9a-fA-F]{64}$/.test(msg?.text?.trim() || "")) {
         const user = await getUser(env, msg.from.id);
         const txHash = msg.text.trim().split(/\s+/).pop().toLowerCase();
@@ -128,13 +135,7 @@ export default {
             await env.DB.put(`tx:${txHash}`, String(msg.from.id));
             user.claimed = true;
             await saveUser(env, user);
-            const referrer = await getUser(env, user.referrer);
-            referrer.balance += REF_REWARD;
-            referrer.refCount += 1;
-            await saveUser(env, referrer);
-            reply = "✅ First mint verified! Your referrer earned Rp1.000.";
-            await tg(env, "sendMessage", { chat_id: Number(user.referrer),
-              text: `🎁 Referral reward +Rp1.000!\nBalance: Rp${referrer.balance.toLocaleString("id-ID")}` }).catch(() => {});
+            reply = "✅ First mint verified!";
           }
         }
         await tg(env, "sendMessage", { chat_id: msg.chat.id, text: reply });
@@ -200,11 +201,7 @@ export default {
         await env.DB.put(`tx:${txHash}`, String(tgUser.id));
         user.claimed = true;
         await saveUser(env, user);
-        const referrer = await getUser(env, user.referrer);
-        referrer.balance += REF_REWARD;
-        referrer.refCount += 1;
-        await saveUser(env, referrer);
-        return json({ ok: true, reward: REF_REWARD });
+        return json({ ok: true });
       }
 
       if (url.pathname === "/api/wd") {
